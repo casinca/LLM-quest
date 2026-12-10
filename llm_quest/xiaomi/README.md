@@ -15,6 +15,8 @@ Some details of the architecture:
 - SWA and GA layers have different RoPE bases
 - SWA and GA layers have a different number of KV groups (GQA)
 - Values head dim is decoupled from QK head dim
+- Values are downscaled/dampened by a constant factor $\sqrt{\frac{emb\_dim}{n\_heads \times value\_head\_dim}}$ right after their projection
+(hardcoded as `attention_value_scale` in their configs, e.g. 0.707 for MiMo-V2-Flash, but the formula is deduced, not officially mentioned in the paper)
 - Attention sink is only applied for SWA layers
 - Partial RoPE (rotating first 33% of the head dim)
 - 3 different dtypes, FP32 for MoE router, BF16 for attention output, FP8 quantization for QKV (not done here)
