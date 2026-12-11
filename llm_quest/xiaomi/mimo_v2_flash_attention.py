@@ -10,7 +10,6 @@ import torch
 import torch.nn as nn
 
 from llm_quest.common.rope import RoPE
-from llm_quest.qwen.qwen3.qwen3_attention import PytorchRMSNorm
 
 
 class GroupedQueryAttentionWithSink(nn.Module):
@@ -19,6 +18,7 @@ class GroupedQueryAttentionWithSink(nn.Module):
     https://arxiv.org/abs/2508.10925
 
     Values head dimension is decoupled from the QK head dimension, similar to Qwen3-Next in GDN.
+    Values are rescaled by a constant factor sqrt(d_in / (num_heads * value_head_dim)) right after their projection.
     The attention sink is only applied for SWA layers, not for GA layers.
 
     Args:
@@ -50,6 +50,10 @@ class GroupedQueryAttentionWithSink(nn.Module):
         self.value_head_dim = value_head_dim if value_head_dim is not None else head_dim
         # output dimension input is based on value head now since QK heads dim != V heads dim
         self.d_out = num_heads * self.value_head_dim
+        # Values rescaling factor, as in the official MiMo-V2.x code (`attention_value_scale` in their configs).
+        # Xiaomi hardcodes it (0.707 for V2-Flash), which matches sqrt(d_in / (num_heads * value_head_dim)) for all
+        # their MiMo-V2.x models.
+        self.v_scale = (d_in / self.d_out) ** 0.5
         self.num_kv_groups = num_kv_groups
         self.num_repeat = num_heads // num_kv_groups
         self.att_scaling = head_dim**-0.5
@@ -62,9 +66,6 @@ class GroupedQueryAttentionWithSink(nn.Module):
         # V uses value_head_dim
         self.w_values = nn.Linear(d_in, num_kv_groups * self.value_head_dim, bias=False, dtype=dtype)
         self.out_proj = nn.Linear(self.d_out, d_in, bias=False, dtype=dtype)
-
-        self.q_norm = PytorchRMSNorm(head_dim, dtype=dtype)
-        self.k_norm = PytorchRMSNorm(head_dim, dtype=dtype)
 
         # Attention sink bias: learnable scalar per head
         if is_sliding_window:
@@ -84,10 +85,7 @@ class GroupedQueryAttentionWithSink(nn.Module):
         queries = self.w_queries(x).view(b, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
         keys = self.w_keys(x).view(b, seq_len, self.num_kv_groups, self.head_dim).transpose(1, 2)
         values = self.w_values(x).view(b, seq_len, self.num_kv_groups, self.value_head_dim).transpose(1, 2)
-
-        # QK Norm (before RoPE)
-        queries = self.q_norm(queries)
-        keys = self.k_norm(keys)
+        values = values * self.v_scale  # rescaling Values
 
         # partial rotation (first 64 dims in their case, which is about 33% of the head dim)
         queries = RoPE.apply(queries, cos, sin)
