@@ -10,7 +10,6 @@ import torch
 import torch.nn as nn
 
 from llm_quest.common.rope import RoPE
-from llm_quest.qwen.qwen3.qwen3_attention import PytorchRMSNorm
 
 
 class GroupedQueryAttentionWithSink(nn.Module):
@@ -68,9 +67,6 @@ class GroupedQueryAttentionWithSink(nn.Module):
         self.w_values = nn.Linear(d_in, num_kv_groups * self.value_head_dim, bias=False, dtype=dtype)
         self.out_proj = nn.Linear(self.d_out, d_in, bias=False, dtype=dtype)
 
-        self.q_norm = PytorchRMSNorm(head_dim, dtype=dtype)
-        self.k_norm = PytorchRMSNorm(head_dim, dtype=dtype)
-
         # Attention sink bias: learnable scalar per head
         if is_sliding_window:
             self.sink = nn.Parameter(torch.normal(mean=0.0, std=0.02, size=(num_heads,), dtype=dtype))
@@ -90,10 +86,6 @@ class GroupedQueryAttentionWithSink(nn.Module):
         keys = self.w_keys(x).view(b, seq_len, self.num_kv_groups, self.head_dim).transpose(1, 2)
         values = self.w_values(x).view(b, seq_len, self.num_kv_groups, self.value_head_dim).transpose(1, 2)
         values = values * self.v_scale  # rescaling Values
-
-        # QK Norm (before RoPE)
-        queries = self.q_norm(queries)
-        keys = self.k_norm(keys)
 
         # partial rotation (first 64 dims in their case, which is about 33% of the head dim)
         queries = RoPE.apply(queries, cos, sin)
